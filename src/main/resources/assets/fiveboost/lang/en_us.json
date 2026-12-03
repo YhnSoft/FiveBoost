@@ -1,0 +1,11 @@
+{
+  "hud.fiveboost.brush.round": "Left click to judge  ·  %1$s/%2$s",
+  "hud.fiveboost.brush.normal": "Normal",
+  "hud.fiveboost.brush.perfect": "Perfect",
+  "hud.fiveboost.brush.poor": "Poor",
+  "hud.fiveboost.brush.sherd": "Pottery sherd!",
+  "hud.fiveboost.brush.miss": "Miss",
+  "command.fiveboost.test.sherd": "Your next excavation is guaranteed to contain one pottery sherd zone.",
+  "command.fiveboost.test.sand": "Received one suspicious sand block with loot table %s.",
+  "command.fiveboost.test.sand.unknown_table": "Unknown loot table %s."
+}

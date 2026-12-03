@@ -1,0 +1,11 @@
+{
+  "hud.fiveboost.brush.round": "左键判定  ·  %1$s/%2$s",
+  "hud.fiveboost.brush.normal": "普通",
+  "hud.fiveboost.brush.perfect": "完美",
+  "hud.fiveboost.brush.poor": "差",
+  "hud.fiveboost.brush.sherd": "陶片！",
+  "hud.fiveboost.brush.miss": "错过",
+  "command.fiveboost.test.sherd": "你的下一次考古必定出现一个陶片区。",
+  "command.fiveboost.test.sand": "已发放一块可疑沙子，战利品表为 %s。",
+  "command.fiveboost.test.sand.unknown_table": "找不到战利品表 %s。"
+}

@@ -10,7 +10,7 @@ import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 final class BrushNetwork {
-    private static final String VERSION = "9";
+    private static final String VERSION = "12";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(FiveBoost.MOD_ID, "brush"), () -> VERSION, VERSION::equals, VERSION::equals);
 
@@ -22,12 +22,13 @@ final class BrushNetwork {
                     buf.writeLong(msg.id());
                     buf.writeVarInt(msg.duration());
                     buf.writeLong(msg.seed());
-                    buf.writeBoolean(msg.hasLoot());
+                    buf.writeBoolean(msg.showsMultiplier());
                     buf.writeBoolean(msg.gravel());
-                    buf.writeBoolean(msg.forceSherdZone());
+                    buf.writeBoolean(msg.pressZoneEnabled());
+                    buf.writeBoolean(msg.forcePressZone());
                 })
                 .decoder(buf -> new Start(buf.readLong(), buf.readVarInt(), buf.readLong(),
-                        buf.readBoolean(), buf.readBoolean(), buf.readBoolean()))
+                        buf.readBoolean(), buf.readBoolean(), buf.readBoolean(), buf.readBoolean()))
                 .consumerMainThread((msg, ctx) ->
                         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientBrushTiming.start(msg)))
                 .add();
@@ -61,7 +62,8 @@ final class BrushNetwork {
         CHANNEL.sendToServer(new Press(id, round, elapsed));
     }
 
-    record Start(long id, int duration, long seed, boolean hasLoot, boolean gravel, boolean forceSherdZone) {}
+    record Start(long id, int duration, long seed, boolean showsMultiplier, boolean gravel, boolean pressZoneEnabled,
+                 boolean forcePressZone) {}
     record Press(long id, int round, int elapsed) {}
     record Feedback(long id, int round, BrushRounds.Grade grade, boolean finished) {}
 }

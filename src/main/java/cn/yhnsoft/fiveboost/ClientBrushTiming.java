@@ -26,7 +26,6 @@ public final class ClientBrushTiming {
     private int currentRound;
     private int lastSentRound = -1;
     private int lastCueRound = -1;
-    private Frame frame;
     private Grade result;
     private int resultRound = -1;
     private int finishTick = -1;
@@ -36,7 +35,7 @@ public final class ClientBrushTiming {
         this.level = game.level;
         this.player = game.player;
         this.startTick = player.tickCount;
-        this.rounds = BrushRounds.create(attempt.duration(), attempt.seed(), attempt.hasLoot(), attempt.forceSherdZone());
+        this.rounds = BrushRounds.create(attempt.duration(), attempt.seed(), attempt.pressZoneEnabled(), attempt.forcePressZone());
     }
 
     static void start(BrushNetwork.Start attempt) {
@@ -52,14 +51,13 @@ public final class ClientBrushTiming {
         active.resultRound = feedback.round();
         if (feedback.finished()) {
             active.finishTick = active.player.tickCount;
-            active.frame = null;
         }
         switch (feedback.grade()) {
             case MISS -> play(SoundEvents.SAND_BREAK, 0.70F, 0.75F);
             case NORMAL -> play(SoundEvents.NOTE_BLOCK_HARP.value(), feedback.finished() ? 1.4F : 1.12F, 0.48F);
             case POOR -> play(SoundEvents.NOTE_BLOCK_BASS.value(), 0.78F, 0.58F);
             case PERFECT -> play(SoundEvents.NOTE_BLOCK_CHIME.value(), feedback.finished() ? 1.65F : 1.35F, 0.64F);
-            case SHERD -> play(SoundEvents.PLAYER_LEVELUP, 1.35F, 0.7F);
+            case PRESS -> play(SoundEvents.PLAYER_LEVELUP, 1.35F, 0.7F);
         }
     }
 
@@ -88,7 +86,7 @@ public final class ClientBrushTiming {
                 || Minecraft.getInstance().screen != null || active == null || active.finishTick >= 0) return;
 
         event.setCanceled(true);
-        Frame frame = active.frame != null ? active.frame : active.sample(0);
+        Frame frame = active.sample(Minecraft.getInstance().getFrameTime());
         if (frame != null && frame.index() > active.lastSentRound) {
             active.lastSentRound = frame.index();
             BrushNetwork.press(active.attempt.id(), frame.index(), frame.elapsed());
@@ -98,8 +96,7 @@ public final class ClientBrushTiming {
     static ClientBrushTiming active() { return active; }
 
     Frame renderFrame(float partialTick) {
-        frame = finishTick < 0 ? sample(partialTick) : null;
-        return frame;
+        return finishTick < 0 ? sample(partialTick) : null;
     }
 
     Grade finalResult() { return finishTick >= 0 ? result : null; }
@@ -109,6 +106,8 @@ public final class ClientBrushTiming {
     int roundCount() { return rounds.length; }
 
     boolean isGravel() { return attempt.gravel(); }
+
+    boolean showsMultiplier() { return attempt.showsMultiplier(); }
 
     private Frame sample(float partialTick) {
         int elapsed = (int) ((player.tickCount - startTick + partialTick) * BrushRounds.SUBTICKS);

@@ -5,12 +5,10 @@
   "compatibilityLevel": "JAVA_17",
   "refmap": "fiveboost.refmap.json",
   "mixins": [
-    "ArchaeologyLootAccess$Table",
-    "ArchaeologyLootAccess$Pool",
-    "ArchaeologyLootAccess$ItemEntry",
-    "ArchaeologyLootAccess$WeightedEntry",
     "BrushableBlockEntityAccessor",
-    "BrushableBlockEntityMixin"
+    "BrushableBlockEntityMixin",
+    "SiftLootAccess",
+    "SugarcaneBroomSiftingMixin"
   ],
   "client": [],
   "injectors": {

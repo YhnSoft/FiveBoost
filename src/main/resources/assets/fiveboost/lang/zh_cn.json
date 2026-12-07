@@ -3,9 +3,11 @@
   "hud.fiveboost.brush.normal": "普通",
   "hud.fiveboost.brush.perfect": "完美",
   "hud.fiveboost.brush.poor": "差",
-  "hud.fiveboost.brush.sherd": "陶片！",
+  "hud.fiveboost.brush.press": "压印模板！",
+  "hud.fiveboost.brush.multiplier": "%1$s ×%2$s",
   "hud.fiveboost.brush.miss": "错过",
-  "command.fiveboost.test.sherd": "你的下一次考古必定出现一个陶片区。",
+  "command.fiveboost.test.press": "你下一次刷可疑方块时必定出现一个压印模板区。",
+  "command.fiveboost.test.press.unavailable": "当前没有可用的 AE2 压印模板。",
   "command.fiveboost.test.sand": "已发放一块可疑沙子，战利品表为 %s。",
   "command.fiveboost.test.sand.unknown_table": "找不到战利品表 %s。"
 }

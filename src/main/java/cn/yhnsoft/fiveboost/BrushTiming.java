@@ -1,8 +1,8 @@
 package cn.yhnsoft.fiveboost;
 
 import cn.yhnsoft.fiveboost.BrushRounds.Grade;
-import cn.yhnsoft.fiveboost.mixin.ArchaeologyLootAccess;
 import cn.yhnsoft.fiveboost.mixin.BrushableBlockEntityAccessor;
+import cn.yhnsoft.fiveboost.mixin.SiftLootAccess;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
@@ -15,11 +15,14 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.Item;
+import net.minecraft.world.item.BrushItem;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
@@ -27,19 +30,20 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BrushableBlock;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.entity.BrushableBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.level.storage.loot.LootDataType;
-import net.minecraft.world.level.storage.loot.LootParams;
-import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
-import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -50,16 +54,15 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Predicate;
 
 @Mod.EventBusSubscriber(modid = FiveBoost.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class BrushTiming {
     private static final int DEFAULT_BRUSH_TICKS = 100;
     private static final int MAX_BRUSH_TICKS = 72_000;
+    private static final int SUGARCANE_BROOM_COOLDOWN_TICKS = 10;
+    private static final ResourceLocation SUGARCANE_BROOM = new ResourceLocation("mite_rekindled", "sugarcane_broom");
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
-    private static final Set<UUID> SHERD_TESTS = new HashSet<>();
-    private static final ResourceLocation TRAIL_RARE = new ResourceLocation("archaeology/trail_ruins_rare");
-    private static final ResourceLocation TRAIL_COMMON = new ResourceLocation("archaeology/trail_ruins_common");
+    private static final Set<UUID> PRESS_TESTS = new HashSet<>();
 
     private BrushTiming() {}
 
@@ -68,11 +71,15 @@ public final class BrushTiming {
         event.getDispatcher().register(Commands.literal("fiveboost")
                 .then(Commands.literal("test")
                         .requires(source -> source.hasPermission(2))
-                        .then(Commands.literal("sherd").executes(context -> {
+                        .then(Commands.literal("press").executes(context -> {
                             var source = context.getSource();
                             var player = source.getPlayerOrException();
-                            SHERD_TESTS.add(player.getUUID());
-                            source.sendSuccess(() -> Component.translatable("command.fiveboost.test.sherd"), false);
+                            if (!InscriberPresses.isAvailable()) {
+                                source.sendFailure(Component.translatable("command.fiveboost.test.press.unavailable"));
+                                return 0;
+                            }
+                            PRESS_TESTS.add(player.getUUID());
+                            source.sendSuccess(() -> Component.translatable("command.fiveboost.test.press"), false);
                             return 1;
                         }))
                         .then(Commands.literal("sand")
@@ -101,20 +108,63 @@ public final class BrushTiming {
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void adjustVanillaDuration(LivingEntityUseItemEvent.Start event) {
-        if (event.getEntity() instanceof Player player && event.getItem().is(Items.BRUSH)
-                && event.getDuration() == 200 && target(player) != null) {
+    public static void adjustUseDuration(LivingEntityUseItemEvent.Start event) {
+        ItemStack item = event.getItem();
+        int duration = event.getDuration();
+        boolean usesDefaultDuration = (isQteBrush(item) && duration == 200)
+                || (isSugarcaneBroom(item) && duration == MAX_BRUSH_TICKS);
+        if (usesDefaultDuration && event.getEntity() instanceof Player player && target(player, item) != null) {
             event.setDuration(DEFAULT_BRUSH_TICKS);
         }
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void useSugarcaneBroom(PlayerInteractEvent.RightClickBlock event) {
+        Player player = event.getEntity();
+        ItemStack item = event.getItemStack();
+        if (!isSandSiftingClick(event) || player.isSpectator() || player.isUsingItem()
+                || event.getUseItem() == Event.Result.DENY || player.getCooldowns().isOnCooldown(item.getItem())
+                || !event.getLevel().mayInteract(player, event.getPos())) return;
+
+        var hit = target(player, item);
+        if (hit == null || !hit.getBlockPos().equals(event.getPos())) return;
+
+        player.startUsingItem(event.getHand());
+        if (player.getUseItem() == item) {
+            event.setCancellationResult(InteractionResult.sidedSuccess(event.getLevel().isClientSide()));
+            event.setCanceled(true);
+        }
+    }
+
+    public static boolean isSandSiftingClick(PlayerInteractEvent.RightClickBlock event) {
+        return event.getHand() == InteractionHand.MAIN_HAND && isSugarcaneBroom(event.getItemStack())
+                && event.getLevel().getBlockState(event.getPos()).is(Blocks.SAND);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void allowOneFullRound(LivingEntityUseItemEvent.Start event) {
         if (event.getDuration() > 0 && event.getDuration() < BrushRounds.ROUND_TICKS
-                && event.getEntity() instanceof Player player && event.getItem().is(Items.BRUSH)
-                && target(player) != null) {
+                && event.getEntity() instanceof Player player && isTimingBrush(event.getItem())
+                && target(player, event.getItem()) != null) {
             event.setDuration(BrushRounds.ROUND_TICKS);
         }
+    }
+
+    public static boolean isShortenedBroomUse(ItemStack item, int remainingTicks) {
+        // Ordinary MITE sifting starts at 72,000 ticks and stops long before it reaches this range.
+        return remainingTicks > 0 && remainingTicks <= DEFAULT_BRUSH_TICKS && isSugarcaneBroom(item);
+    }
+
+    public static boolean isQteBrush(ItemStack item) {
+        return !item.isEmpty() && item.getItem() instanceof BrushItem;
+    }
+
+    private static boolean isTimingBrush(ItemStack item) {
+        return isQteBrush(item) || isSugarcaneBroom(item);
+    }
+
+    private static boolean isSugarcaneBroom(ItemStack item) {
+        return !item.isEmpty() && SUGARCANE_BROOM.equals(BuiltInRegistries.ITEM.getKey(item.getItem()));
     }
 
     @SubscribeEvent
@@ -123,7 +173,11 @@ public final class BrushTiming {
 
         Session session = SESSIONS.get(player.getUUID());
         if (session == null) {
-            if (player.isUsingItem() && player.getUseItem().is(Items.BRUSH)) start(player);
+            ItemStack item = player.getUseItem();
+            if (player.isUsingItem()
+                    && (isQteBrush(item) || isShortenedBroomUse(item, player.getUseItemRemainingTicks()))) {
+                start(player);
+            }
             return;
         }
         if (!isTargetPresent(player, session)) {
@@ -142,6 +196,7 @@ public final class BrushTiming {
             finish(player, session, Grade.MISS);
             return;
         }
+        if (session.block == null) return;
         int dust = Math.min(3, (elapsed + 1) * 4 / session.duration);
         var state = session.block.getBlockState();
         if (state.getValue(BlockStateProperties.DUSTED) != dust) {
@@ -151,26 +206,37 @@ public final class BrushTiming {
     }
 
     private static void start(ServerPlayer player) {
-        BlockHitResult hit = target(player);
-        if (hit == null || !player.serverLevel().mayInteract(player, hit.getBlockPos())
-                || !(player.serverLevel().getBlockEntity(hit.getBlockPos()) instanceof BrushableBlockEntity block)
-                || SESSIONS.values().stream().anyMatch(session -> session.block == block)) {
+        ItemStack item = player.getUseItem();
+        BlockHitResult hit = target(player, item);
+        if (hit == null) return;
+        ServerLevel level = player.serverLevel();
+        BlockPos pos = hit.getBlockPos();
+        if (!level.mayInteract(player, pos)
+                || SESSIONS.values().stream().anyMatch(session -> session.level == level && session.pos.equals(pos))) {
             return;
+        }
+        BrushableBlockEntity block = null;
+        if (isQteBrush(item)) {
+            if (!(level.getBlockEntity(pos) instanceof BrushableBlockEntity brushable)) return;
+            block = brushable;
         }
         // Use the actual remaining timer, which includes Forge's item-use duration modifiers.
         int duration = Math.min(MAX_BRUSH_TICKS, player.getUseItemRemainingTicks() + 1);
         if (duration < BrushRounds.ROUND_TICKS) return;
-        var access = (BrushableBlockEntityAccessor) block;
-        boolean hasLoot = access.fiveboost$getLootTable() != null || !block.getItem().isEmpty();
-        boolean forceSherdZone = SHERD_TESTS.remove(player.getUUID());
+        boolean hasLoot = block != null && (((BrushableBlockEntityAccessor) block).fiveboost$getLootTable() != null
+                || !block.getItem().isEmpty());
+        boolean pressesAvailable = block != null && InscriberPresses.isAvailable();
+        boolean pressZoneEnabled = pressesAvailable && hasLoot;
+        boolean forcePressZone = pressesAvailable && PRESS_TESTS.remove(player.getUUID());
         long seed = player.getRandom().nextLong();
         long id = player.getRandom().nextLong();
-        Session session = new Session(id, player.serverLevel().getGameTime(), duration,
-                BrushRounds.create(duration, seed, hasLoot, forceSherdZone), block, hit.getDirection(),
-                player.getUsedItemHand(), player.getUseItem(), hasLoot);
+        Session session = new Session(id, level, pos, duration,
+                BrushRounds.create(duration, seed, pressZoneEnabled, forcePressZone), block, hit.getDirection(),
+                player.getUsedItemHand(), item);
         SESSIONS.put(player.getUUID(), session);
-        boolean gravel = block.getBlockState().is(Blocks.SUSPICIOUS_GRAVEL);
-        BrushNetwork.send(player, new BrushNetwork.Start(id, duration, seed, hasLoot, gravel, forceSherdZone));
+        boolean gravel = level.getBlockState(pos).is(Blocks.SUSPICIOUS_GRAVEL);
+        BrushNetwork.send(player, new BrushNetwork.Start(id, duration, seed, block == null || hasLoot, gravel,
+                pressZoneEnabled, forcePressZone));
     }
 
     static void press(ServerPlayer player, BrushNetwork.Press press) {
@@ -191,18 +257,13 @@ public final class BrushTiming {
         if (lag < -2 || lag > packetGrace(player)) return;
 
         Grade grade = round.grade(sample);
-        if (grade == Grade.MISS || grade == Grade.SHERD) {
+        if (grade == Grade.MISS || grade == Grade.PRESS) {
             finish(player, session, grade);
             return;
         }
 
         session.nextRound++;
-        session.scoreTotal += switch (grade) {
-            case POOR -> 1;
-            case NORMAL -> 2;
-            case PERFECT -> 3;
-            case MISS, SHERD -> throw new IllegalStateException("This grade ends the attempt");
-        };
+        session.scoreTotal += grade.score();
         if (session.nextRound == session.rounds.length) {
             Grade result = switch (Math.round((float) session.scoreTotal / session.nextRound)) {
                 case 1 -> Grade.POOR;
@@ -217,9 +278,10 @@ public final class BrushTiming {
 
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        SHERD_TESTS.remove(event.getEntity().getUUID());
+        PRESS_TESTS.remove(event.getEntity().getUUID());
         Session session = SESSIONS.remove(event.getEntity().getUUID());
-        if (session != null && event.getEntity() instanceof ServerPlayer player && isTargetPresent(player, session)) {
+        if (session != null && session.block != null
+                && event.getEntity() instanceof ServerPlayer player && isTargetPresent(player, session)) {
             crumble(player.serverLevel(), session.block);
         }
     }
@@ -232,35 +294,100 @@ public final class BrushTiming {
         return Math.min(12, 4 + Math.max(0, player.latency) / 50);
     }
 
-    private static BlockHitResult target(Player player) {
+    private static BlockHitResult target(Player player, ItemStack item) {
         if (!(player.pick(5, 1, false) instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return null;
-        var state = player.level().getBlockState(hit.getBlockPos());
-        return state.is(Blocks.SUSPICIOUS_SAND) || state.is(Blocks.SUSPICIOUS_GRAVEL) ? hit : null;
+        BlockState state = player.level().getBlockState(hit.getBlockPos());
+        if (isQteBrush(item)) {
+            return state.is(Blocks.SUSPICIOUS_SAND) || state.is(Blocks.SUSPICIOUS_GRAVEL) ? hit : null;
+        }
+        return isSugarcaneBroom(item) && state.is(Blocks.SAND) ? hit : null;
     }
 
     private static boolean aimsAt(Player player, Session session) {
-        BlockHitResult hit = target(player);
-        return hit != null && hit.getBlockPos().equals(session.block.getBlockPos());
+        BlockHitResult hit = target(player, session.brush);
+        return hit != null && hit.getBlockPos().equals(session.pos);
     }
 
     private static boolean isTargetPresent(ServerPlayer player, Session session) {
         ServerLevel level = player.serverLevel();
-        BlockPos pos = session.block.getBlockPos();
-        return session.block.getLevel() == level && level.hasChunkAt(pos)
-                && level.getBlockEntity(pos) == session.block;
+        if (session.level != level || !level.hasChunkAt(session.pos)) return false;
+        return session.block == null ? level.getBlockState(session.pos).is(Blocks.SAND)
+                : level.getBlockEntity(session.pos) == session.block;
     }
 
     private static void finish(ServerPlayer player, Session session, Grade grade) {
         SESSIONS.remove(player.getUUID());
         if (isTargetPresent(player, session)) {
             if (grade == Grade.MISS) {
-                crumble(player.serverLevel(), session.block);
+                destroyTarget(player, session.pos);
+            } else if (session.block == null) {
+                if (!siftSand(player, session, grade)) grade = Grade.MISS;
             } else {
-                extract(player, session, grade);
+                ItemStack lootSnapshot = session.block.getItem().copy();
+                grade = extract(player, session.block, session.face, grade);
+                rollGleaningsBrushBonus(session, lootSnapshot);
+                damageBrush(player, session);
             }
         }
         if (player.getUseItem() == session.brush) player.stopUsingItem();
+        if (isSugarcaneBroom(session.brush)) {
+            player.getCooldowns().addCooldown(session.brush.getItem(), SUGARCANE_BROOM_COOLDOWN_TICKS);
+        }
         BrushNetwork.send(player, new BrushNetwork.Feedback(session.id, session.nextRound, grade, true));
+    }
+
+    private static boolean siftSand(ServerPlayer player, Session session, Grade grade) {
+        ServerLevel level = session.level;
+        BlockPos pos = session.pos;
+        if (player.getItemInHand(session.hand) != session.brush || !destroyTarget(player, pos)) return false;
+        ItemStack finds = SiftLootAccess.fiveboost$roll(level.getRandom(), false);
+        dropSiftedLoot(level, pos, finds, grade);
+        damageBrush(player, session);
+        return true;
+    }
+
+    static boolean destroyTarget(ServerPlayer player, BlockPos pos) {
+        ServerLevel level = player.serverLevel();
+        if (!level.mayInteract(player, pos)) return false;
+        BlockState state = level.getBlockState(pos);
+        var blockEntity = level.getBlockEntity(pos);
+        return !MinecraftForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, state, player))
+                && level.getBlockState(pos) == state && level.getBlockEntity(pos) == blockEntity
+                && level.destroyBlock(pos, false, player);
+    }
+
+    static void dropSiftedLoot(ServerLevel level, BlockPos pos, ItemStack finds, Grade grade) {
+        if (finds.isEmpty()) return;
+        for (int remaining = finds.getCount() * grade.multiplier(); remaining > 0;) {
+            int count = Math.min(remaining, finds.getMaxStackSize());
+            Block.popResource(level, pos, finds.copyWithCount(count));
+            remaining -= count;
+        }
+    }
+
+    private static void rollGleaningsBrushBonus(Session session, ItemStack loot) {
+        if (loot.isEmpty()) return;
+        ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(session.brush.getItem());
+        double baseChance = switch (itemId.toString()) {
+            case "gleanings:iron_brush" -> 0.1;
+            case "gleanings:gold_brush" -> 0.2;
+            case "gleanings:diamond_brush" -> 0.3;
+            case "gleanings:netherite_brush" -> 0.4;
+            default -> 0.0;
+        };
+        if (baseChance <= 0.0) return;
+
+        double chance = baseChance
+                + 0.1 * EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_FORTUNE, session.brush);
+        if (session.level.getRandom().nextDouble() >= chance) return;
+
+        BlockPos dropPos = session.pos.relative(session.face);
+        ItemEntity extra = new ItemEntity(session.level, dropPos.getX() + 0.5, dropPos.getY() + 0.5,
+                dropPos.getZ() + 0.5, loot.copy());
+        extra.setDeltaMovement(session.level.getRandom().nextGaussian() * 0.08, 0.16
+                + session.level.getRandom().nextDouble() * 0.08, session.level.getRandom().nextGaussian() * 0.08);
+        extra.setPickUpDelay(10);
+        session.level.addFreshEntity(extra);
     }
 
     private static void crumble(ServerLevel level, BrushableBlockEntity block) {
@@ -271,124 +398,54 @@ public final class BrushTiming {
         }
     }
 
-    private static void extract(ServerPlayer player, Session session, Grade grade) {
-        var block = session.block;
+    static Grade extract(ServerPlayer player, BrushableBlockEntity block, Direction face, Grade grade) {
         var access = (BrushableBlockEntityAccessor) block;
-        var table = access.fiveboost$getLootTable();
-        block.unpackLootTable(player);
-        if (grade == Grade.SHERD) {
-            ItemStack sherd = roll(player, block, table, BrushTiming::isSherd, 8);
-            if (sherd.isEmpty()) sherd = randomSherd(player);
-            access.fiveboost$setItem(sherd);
-        } else if (session.hasLoot && grade != Grade.NORMAL) {
-            Set<Item> lowWeight = lowWeightItems(player, table);
-            boolean originalRare = isRare(block.getItem(), table, lowWeight);
-            if (grade == Grade.PERFECT && !originalRare) {
-                ItemStack rare = roll(player, block, table, stack -> isRare(stack, table, lowWeight), 1);
-                if (!rare.isEmpty()) access.fiveboost$setItem(rare);
-            } else if (grade == Grade.POOR && originalRare) {
-                var commonTable = TRAIL_RARE.equals(table) ? TRAIL_COMMON : table;
-                var commonWeights = table == commonTable ? lowWeight : lowWeightItems(player, commonTable);
-                ItemStack common = roll(player, block, commonTable, stack -> !isRare(stack, commonTable, commonWeights), 8);
-                access.fiveboost$setItem(common.isEmpty() ? new ItemStack(Items.BONE) : common);
+        if (grade == Grade.PRESS) {
+            var press = InscriberPresses.pick(player.getRandom());
+            if (press.isEmpty()) {
+                grade = Grade.NORMAL;
+            } else {
+                block.setLootTable(null, 0L);
+                access.fiveboost$setItem(press);
             }
         }
-        access.fiveboost$setHitDirection(session.face);
-        access.fiveboost$complete(player);
+        access.fiveboost$setHitDirection(face);
+        ((BrushDropMultiplier) block).fiveboost$completeWithMultiplier(player, grade.multiplier());
+        return grade;
+    }
+
+    private static void damageBrush(ServerPlayer player, Session session) {
         if (player.getItemInHand(session.hand) == session.brush) {
             session.brush.hurtAndBreak(1, player, entity -> entity.broadcastBreakEvent(session.hand));
         }
     }
 
-    private static ItemStack roll(ServerPlayer player, BrushableBlockEntity block, ResourceLocation table,
-                                  Predicate<ItemStack> filter, int rolls) {
-        if (table == null) return ItemStack.EMPTY;
-        var level = player.serverLevel();
-        var loot = level.getServer().getLootData().getLootTable(table);
-        var params = new LootParams.Builder(level)
-                .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(block.getBlockPos()))
-                .withParameter(LootContextParams.THIS_ENTITY, player)
-                .withLuck(player.getLuck()).create(LootContextParamSets.CHEST);
-        for (int i = 0; i < rolls; i++) {
-            for (ItemStack stack : loot.getRandomItems(params, level.getRandom().nextLong())) {
-                if (!stack.isEmpty() && filter.test(stack)) return stack;
-            }
-        }
-        return ItemStack.EMPTY;
-    }
-
-    private static ItemStack randomSherd(ServerPlayer player) {
-        var tag = BuiltInRegistries.ITEM.getTag(ItemTags.DECORATED_POT_SHERDS);
-        if (tag.isPresent()) {
-            var sherds = tag.get().stream().map(holder -> new ItemStack(holder.value())).filter(BrushTiming::isSherd).toList();
-            if (!sherds.isEmpty()) return sherds.get(player.getRandom().nextInt(sherds.size()));
-        }
-        return new ItemStack(Items.ARCHER_POTTERY_SHERD);
-    }
-
-    private static boolean isSherd(ItemStack stack) {
-        return BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath().endsWith("_pottery_sherd");
-    }
-
-    private static Set<Item> lowWeightItems(ServerPlayer player, ResourceLocation tableId) {
-        if (tableId == null) return Set.of();
-        var table = player.serverLevel().getServer().getLootData().getLootTable(tableId);
-        Set<Item> lower = new HashSet<>();
-        Set<Item> common = new HashSet<>();
-        for (var pool : ((ArchaeologyLootAccess.Table) table).fiveboost$getPools()) {
-            var entries = ((ArchaeologyLootAccess.Pool) pool).fiveboost$getEntries();
-            int maxWeight = 0;
-            for (var entry : entries) {
-                if (entry instanceof ArchaeologyLootAccess.WeightedEntry weighted) {
-                    maxWeight = Math.max(maxWeight, weighted.fiveboost$getWeight());
-                }
-            }
-            for (var entry : entries) {
-                if (entry instanceof ArchaeologyLootAccess.ItemEntry item
-                        && entry instanceof ArchaeologyLootAccess.WeightedEntry weighted) {
-                    (weighted.fiveboost$getWeight() < maxWeight ? lower : common).add(item.fiveboost$getItem());
-                }
-            }
-        }
-        lower.removeAll(common);
-        return lower;
-    }
-
-    private static boolean isRare(ItemStack stack, ResourceLocation table, Set<Item> lowWeight) {
-        if (stack.isEmpty()) return false;
-        Item item = stack.getItem();
-        String path = BuiltInRegistries.ITEM.getKey(item).getPath();
-        return TRAIL_RARE.equals(table) || lowWeight.contains(item) || isSherd(stack)
-                || item == Items.DIAMOND || item == Items.EMERALD || item == Items.SNIFFER_EGG
-                || item == Items.SUSPICIOUS_STEW || item == Items.MUSIC_DISC_RELIC
-                || path.endsWith("_armor_trim_smithing_template")
-                || (item == Items.IRON_AXE && table != null && table.getPath().startsWith("archaeology/ocean_ruin_"));
-    }
-
     private static final class Session {
         final long id;
         final long startTick;
+        final ServerLevel level;
+        final BlockPos pos;
         final int duration;
         final BrushRounds.Round[] rounds;
         final BrushableBlockEntity block;
         final Direction face;
         final InteractionHand hand;
         final ItemStack brush;
-        final boolean hasLoot;
         int nextRound;
         int scoreTotal;
 
-        Session(long id, long startTick, int duration, BrushRounds.Round[] rounds, BrushableBlockEntity block,
-                Direction face, InteractionHand hand, ItemStack brush, boolean hasLoot) {
+        Session(long id, ServerLevel level, BlockPos pos, int duration, BrushRounds.Round[] rounds, BrushableBlockEntity block,
+                Direction face, InteractionHand hand, ItemStack brush) {
             this.id = id;
-            this.startTick = startTick;
+            this.startTick = level.getGameTime();
+            this.level = level;
+            this.pos = pos;
             this.duration = duration;
             this.rounds = rounds;
             this.block = block;
             this.face = face;
             this.hand = hand;
             this.brush = brush;
-            this.hasLoot = hasLoot;
         }
     }
 }
